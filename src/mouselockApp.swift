@@ -222,14 +222,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
 // MARK: - Debug log
 
-/// Optional CSV log of every mouse event, written to ~/Library/Logs/Mouselock/.
+/// Optional CSV log of mouse events, written to ~/Library/Logs/Mouselock/.
 /// Off by default; enable it from the Debug section to attach a log to a bug report.
+///
+/// - One file per day; finished files are gzip-compressed (~6x smaller). Read them with `gzcat`.
+/// - Events while the lock is inactive are only logged when the frontmost app changes.
+/// - Retention: the last 5 files by default. Set `defaults write mxrlkn.mouselock logKeepDays -int N`
+///   to keep N days of logs instead.
 final class MouseLogger {
     static let shared = MouseLogger()
     private let queue = DispatchQueue(label: "mouselock.logger")
     private var handle: FileHandle?
+    private var currentURL: URL?
+    private var currentDay = ""
     private var buffer = ""
-    private let keepFiles = 5
+    private var lastInactiveApp: String? = nil   // main thread only
+    private let defaultKeepFiles = 5
 
     static let header = "uptime,event_ts,mode,front_app,cursor_x,cursor_y,dx,dy,target_x,target_y,warped,note,rect\n"
 
@@ -239,29 +247,29 @@ final class MouseLogger {
 
     var isRunning: Bool { AppState.shared.debugLog }
 
+    private static func today() -> String {
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyyMMdd"
+        return fmt.string(from: Date())
+    }
+
     func start() {
-        queue.async {
-            guard self.handle == nil else { return }
-            let fm = FileManager.default
-            try? fm.createDirectory(at: self.logDir, withIntermediateDirectories: true)
-            self.pruneOldLogs()
-            let fmt = DateFormatter(); fmt.dateFormat = "yyyyMMdd-HHmmss"
-            let url = self.logDir.appendingPathComponent("mouselock-\(fmt.string(from: Date())).csv")
-            fm.createFile(atPath: url.path, contents: nil)
-            self.handle = try? FileHandle(forWritingTo: url)
-            self.buffer = MouseLogger.header + "# " + MouseLogger.screensDescription() + "\n"
-        }
+        queue.async { self.openLocked() }
     }
 
     func stop() {
-        queue.async {
-            self.flushLocked()
-            try? self.handle?.close()
-            self.handle = nil
-        }
+        queue.async { self.closeLocked() }
     }
 
-    func flush() { queue.async { self.flushLocked() } }
+    func flush() {
+        queue.async {
+            // start a new file when the day changes
+            if self.handle != nil && MouseLogger.today() != self.currentDay {
+                self.closeLocked()
+                self.openLocked()
+            }
+            self.flushLocked()
+        }
+    }
 
     func comment(_ text: String) {
         guard isRunning else { return }
@@ -271,6 +279,12 @@ final class MouseLogger {
     func event(mode: String, app: String, event: NSEvent, cursor: CGPoint? = nil, target: CGPoint? = nil,
                warped: Bool = false, note: String, rect: CGRect? = nil) {
         guard isRunning else { return }
+        if note == "inactive" {
+            if app == lastInactiveApp { return }
+            lastInactiveApp = app
+        } else {
+            lastInactiveApp = nil
+        }
         let now = ProcessInfo.processInfo.systemUptime
         func f(_ v: CGFloat?) -> String { v.map { String(format: "%.1f", $0) } ?? "" }
         let r = rect.map { String(format: "%.0f %.0f %.0fx%.0f", $0.origin.x, $0.origin.y, $0.width, $0.height) } ?? ""
@@ -287,18 +301,67 @@ final class MouseLogger {
         }
     }
 
+    private func openLocked() {
+        guard handle == nil else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: logDir, withIntermediateDirectories: true)
+        compressFinishedLogs()
+        pruneOldLogs()
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let url = logDir.appendingPathComponent("mouselock-\(fmt.string(from: Date())).csv")
+        fm.createFile(atPath: url.path, contents: nil)
+        handle = try? FileHandle(forWritingTo: url)
+        currentURL = url
+        currentDay = MouseLogger.today()
+        buffer = MouseLogger.header + "# " + MouseLogger.screensDescription() + "\n"
+    }
+
+    private func closeLocked() {
+        flushLocked()
+        try? handle?.close()
+        handle = nil
+        currentURL = nil
+        compressFinishedLogs()
+    }
+
     private func flushLocked() {
         guard let h = handle, !buffer.isEmpty else { return }
         h.write(buffer.data(using: .utf8)!)
         buffer = ""
     }
 
+    private func logFiles() -> [URL] {
+        let fm = FileManager.default
+        return ((try? fm.contentsOfDirectory(at: logDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("mouselock-") &&
+                      ($0.pathExtension == "csv" || $0.lastPathComponent.hasSuffix(".csv.gz")) }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }   // newest first
+    }
+
+    /// gzip every .csv that is not the file currently being written.
+    private func compressFinishedLogs() {
+        for url in logFiles() where url.pathExtension == "csv" && url != currentURL {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+            p.arguments = ["-f", url.path]
+            try? p.run()
+            p.waitUntilExit()
+        }
+    }
+
     private func pruneOldLogs() {
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: logDir, includingPropertiesForKeys: nil)
-            .filter({ $0.pathExtension == "csv" })
-            .sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) else { return }
-        for old in files.dropFirst(keepFiles - 1) { try? fm.removeItem(at: old) }
+        let files = logFiles()
+        let keepDays = UserDefaults.standard.integer(forKey: "logKeepDays")
+        if keepDays > 0 {
+            let cutoff = Date().addingTimeInterval(-Double(keepDays) * 86_400)
+            for url in files {
+                let date = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
+                if date < cutoff { try? fm.removeItem(at: url) }
+            }
+        } else {
+            for old in files.dropFirst(defaultKeepFiles - 1) { try? fm.removeItem(at: old) }
+        }
     }
 
     static func screensDescription() -> String {
