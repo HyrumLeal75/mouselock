@@ -27,6 +27,7 @@ struct ContentView: View {
                     )).disabled(self.appState.active)
                 }
                 Toggle("Always", isOn: $appState.active)
+                Toggle("Show this window at launch", isOn: $appState.showWindowAtLaunch)
             }.padding(.bottom)
             Text("Mode").font(.title2).padding(.bottom, 3)
             VStack(alignment: .leading) {
@@ -47,5 +48,27 @@ struct ContentView: View {
                 }
             }
         }.padding(30).padding(.top, -5).frame(width: 340)
+        .background(WindowAccessor { window in
+            // start in the background: close the window SwiftUI opens at launch (Dock icon reopens it)
+            if AppDelegate.hideFirstWindow {
+                AppDelegate.hideFirstWindow = false
+                window.close()
+            }
+        })
     }
+}
+
+/// Gives access to the NSWindow hosting a SwiftUI view.
+struct WindowAccessor: NSViewRepresentable {
+    let onWindow: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window { onWindow(window) }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }

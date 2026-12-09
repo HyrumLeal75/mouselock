@@ -35,6 +35,11 @@ class AppState: ObservableObject {
     @Published var safeMode: Bool = UserDefaults.standard.object(forKey: "safeMode") as? Bool ?? true {
         didSet {UserDefaults.standard.set(self.safeMode, forKey: "safeMode")}
     };
+    /// Show the settings window when the app starts. When off, the app starts in the background;
+    /// clicking its Dock icon opens the window.
+    @Published var showWindowAtLaunch: Bool = UserDefaults.standard.object(forKey: "showWindowAtLaunch") as? Bool ?? true {
+        didSet {UserDefaults.standard.set(self.showWindowAtLaunch, forKey: "showWindowAtLaunch")}
+    };
     /// Write every mouse event to ~/Library/Logs/Mouselock/*.csv (for bug reports).
     @Published var debugLog: Bool = UserDefaults.standard.bool(forKey: "debugLog") {
         didSet {
@@ -69,6 +74,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // back to the global monitor, which only sees events after the fact.
     var eventTap: CFMachPort? = nil
     var tapRetryTimer: Timer? = nil
+
+    /// Set at launch when the window should not be shown; consumed by the first window that appears.
+    static var hideFirstWindow = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        AppDelegate.hideFirstWindow = !AppState.shared.showWindowAtLaunch
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
 
