@@ -37,6 +37,17 @@ struct ContentView: View {
                 }.pickerStyle(.radioGroup).labelsHidden()
                 Text("Clamp only moves the cursor back when it leaves the area and works with multiple monitors.")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                if appState.safeMode && !appState.tapActive {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("⚠️ Accessibility permission missing")
+                            .font(.headline).foregroundColor(.orange)
+                        Text("Without it a fast flick can still move the cursor to another monitor and a click there takes focus from the game. Enable Mouselock in Privacy & Security → Accessibility (switch it off and on again after an update).")
+                            .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        Button("Open Accessibility settings") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+                        }
+                    }.padding(.top, 6)
+                }
             }.padding(.bottom)
             Text("Debug").font(.title2).padding(.bottom, 3)
             VStack(alignment: .leading) {

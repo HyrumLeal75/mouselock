@@ -40,6 +40,8 @@ class AppState: ObservableObject {
     @Published var showWindowAtLaunch: Bool = UserDefaults.standard.object(forKey: "showWindowAtLaunch") as? Bool ?? true {
         didSet {UserDefaults.standard.set(self.showWindowAtLaunch, forKey: "showWindowAtLaunch")}
     };
+    /// Whether the event tap is running (needs Accessibility permission). Shown as a warning in the UI.
+    @Published var tapActive: Bool = false
     /// Write every mouse event to ~/Library/Logs/Mouselock/*.csv (for bug reports).
     @Published var debugLog: Bool = UserDefaults.standard.bool(forKey: "debugLog") {
         didSet {
@@ -205,6 +207,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func installEventTapOrRetry() {
         if installEventTap() { return }
+        // without permission, open the settings window so the warning is visible
+        if AppState.shared.safeMode { AppDelegate.hideFirstWindow = false }
         // ask once for Accessibility permission, then keep retrying quietly
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
@@ -230,6 +234,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         eventTap = tap
+        AppState.shared.tapActive = true
         MouseLogger.shared.comment("event tap active")
         return true
     }
