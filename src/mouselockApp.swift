@@ -76,6 +76,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // back to the global monitor, which only sees events after the fact.
     var eventTap: CFMachPort? = nil
     var tapRetryTimer: Timer? = nil
+    var tapSource: CFRunLoopSource? = nil
 
     /// Set at launch when the window should not be shown; consumed by the first window that appears.
     static var hideFirstWindow = false
@@ -206,6 +207,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     static let tapClickTypes: [CGEventType] = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp]
 
     func installEventTapOrRetry() {
+        // Other apps that tap the mouse (e.g. LinearMouse) must run *after* Mouselock, or the game
+        // can get half-applied moves and drop its own cursor. Head-inserted taps run newest-first,
+        // so reinstall ours whenever another app starts, and a few times after launch to win the
+        // race with apps that start at login.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
+                                                          object: nil, queue: .main) { [weak self] note in
+            let app = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier ?? "?"
+            for delay in [2.0, 10.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { self?.reinstallEventTap(reason: "launched \(app)") }
+            }
+        }
+        for delay in [15.0, 60.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.reinstallEventTap(reason: "startup") }
+        }
         if installEventTap() { return }
         // without permission, open the settings window so the warning is visible
         if AppState.shared.safeMode { AppDelegate.hideFirstWindow = false }
@@ -213,6 +228,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
         MouseLogger.shared.comment("event tap unavailable (no Accessibility permission), using global monitor")
+        startTapRetryTimer()
+    }
+
+    func startTapRetryTimer() {
+        tapRetryTimer?.invalidate()
         tapRetryTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] timer in
             if self?.installEventTap() == true { timer.invalidate() }
         }
@@ -234,9 +254,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         eventTap = tap
+        tapSource = source
         AppState.shared.tapActive = true
         MouseLogger.shared.comment("event tap active")
         return true
+    }
+
+    /// Recreate the tap so it is first in line again (head-inserted taps run newest-first).
+    func reinstallEventTap(reason: String) {
+        guard let tap = eventTap else { return }   // no permission yet: the retry timer handles it
+        CGEvent.tapEnable(tap: tap, enable: false)
+        if let source = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        CFMachPortInvalidate(tap)
+        eventTap = nil
+        tapSource = nil
+        if installEventTap() {
+            MouseLogger.shared.comment("event tap reinstalled (\(reason))")
+        } else {
+            AppState.shared.tapActive = false
+            MouseLogger.shared.comment("event tap lost on reinstall (\(reason)), retrying")
+            startTapRetryTimer()
+        }
     }
 
     func handleTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
